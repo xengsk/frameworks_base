@@ -71,6 +71,7 @@ import android.view.WindowManagerGlobal;
 
 import com.android.internal.content.ReferrerIntent;
 import com.android.internal.util.yaap.PixelPropsUtils;
+import com.android.internal.util.custom.PerAppsPropsUtils;
 
 import java.io.File;
 import java.lang.annotation.Retention;
@@ -1365,6 +1366,7 @@ public class Instrumentation {
         if (ppu != null) {
             ppu.setProps(context.getPackageName());
         }
+        PerAppsPropsUtils.setProps(context);
         return app;
     }
     
@@ -1387,6 +1389,7 @@ public class Instrumentation {
         if (ppu != null) {
             ppu.setProps(context.getPackageName());
         }
+        PerAppsPropsUtils.setProps(context);
         return app;
     }
 
