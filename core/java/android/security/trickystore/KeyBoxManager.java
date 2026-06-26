@@ -42,6 +42,7 @@ import java.util.Locale;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -50,6 +51,7 @@ import java.util.regex.Pattern;
  */
 public class KeyBoxManager {
     private static final String TAG = "KeyBoxManager";
+    private static final Pattern PEM_HEADER = Pattern.compile("-----BEGIN ([^-]+)-----");
 
     private volatile Map<String, KeyBox> mKeyboxes = Collections.emptyMap();
 
