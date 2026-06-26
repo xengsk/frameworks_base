@@ -52,6 +52,7 @@ import java.util.regex.Pattern;
 public class KeyBoxManager {
     private static final String TAG = "KeyBoxManager";
     private static final Pattern PEM_HEADER = Pattern.compile("-----BEGIN ([^-]+)-----");
+    private static final Pattern XML_COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
 
     private volatile Map<String, KeyBox> mKeyboxes = Collections.emptyMap();
 
