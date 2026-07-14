@@ -35,6 +35,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * @hide
@@ -42,7 +44,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class KeyBoxManager {
     private static final String TAG = "KeyBoxManager";
 
-    private final Map<String, KeyBox> mKeyboxes = new ConcurrentHashMap<>();
+    private volatile Map<String, KeyBox> mKeyboxes = new ConcurrentHashMap<>();
+
+    private static final Pattern PEM_HEADER = Pattern.compile("-----BEGIN ([^-]+)-----");
+    private static final Pattern XML_COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
 
     /** @hide */
     public static class KeyBox {
@@ -68,11 +73,26 @@ public class KeyBoxManager {
         return mKeyboxes.get(algorithm);
     }
 
-    public void parseKeybox(String xmlContent) {
-        mKeyboxes.clear();
+    /**
+     * Parses [xmlContent] and, if it is acceptable, replaces the loaded keyboxes.
+     * A truncated or keyless document leaves the previously loaded keyboxes untouched,
+     * so one bad refresh can't take attestation down.
+     *
+     * @return false if the document was rejected as incomplete, true otherwise
+     */
+    public boolean parseKeybox(String xmlContent) {
+        // Parse into a private map and publish it at the end, so a concurrent
+        // attestation never sees a half-filled or empty keybox mid-refresh.
+        Map<String, KeyBox> next = new ConcurrentHashMap<>();
         if (xmlContent == null || xmlContent.isEmpty()) {
-            return;
+            mKeyboxes = next;
+            return true;
         }
+
+        // Truncation is detected by well-formedness, not by NumberOfKeyboxes: the root
+        // element must have closed for a parse failure to still be usable.
+        int depth = 0;
+        boolean rootClosed = false;
 
         try {
             xmlContent = sanitizeXml(xmlContent);
@@ -85,55 +105,112 @@ public class KeyBoxManager {
             String currentAlgorithm = null;
             String privateKeyPem = null;
             List<String> certificatePems = new ArrayList<>();
+            StringBuilder privateKeyBuilder = null;
+            StringBuilder certBuilder = null;
             boolean inKey = false;
             boolean inPrivateKey = false;
             boolean inCertificateChain = false;
             boolean inCertificate = false;
+            boolean inNumberOfKeyboxes = false;
+            StringBuilder numberOfKeyboxesBuilder = null;
+            Integer declaredKeyboxCount = null;
+            // NumberOfKeyboxes counts <Keybox> elements, each of which normally holds
+            // both an ECDSA and an RSA <Key>, so count boxes and not keys.
+            int parsedKeyboxCount = 0;
+            boolean sawKeyboxTag = false;
+            boolean boxHasKey = false;
+            int parsedKeyCount = 0;
 
             int eventType = parser.getEventType();
             while (eventType != XmlPullParser.END_DOCUMENT) {
                 String tagName = parser.getName();
+                if (eventType == XmlPullParser.START_TAG) {
+                    depth++;
+                } else if (eventType == XmlPullParser.END_TAG && --depth == 0) {
+                    rootClosed = true;
+                }
 
                 switch (eventType) {
                     case XmlPullParser.START_TAG:
-                        if ("Key".equals(tagName)) {
+                        if ("Keybox".equals(tagName)) {
+                            sawKeyboxTag = true;
+                            boxHasKey = false;
+                        } else if ("Key".equals(tagName)) {
                             inKey = true;
                             currentKeyIndex++;
                             currentAlgorithm = parser.getAttributeValue(null, "algorithm");
                             privateKeyPem = null;
                             certificatePems.clear();
+                            privateKeyBuilder = null;
+                            certBuilder = null;
                         } else if ("PrivateKey".equals(tagName) && inKey) {
                             inPrivateKey = true;
+                            privateKeyBuilder = new StringBuilder();
                         } else if ("CertificateChain".equals(tagName) && inKey) {
                             inCertificateChain = true;
                         } else if ("Certificate".equals(tagName) && inCertificateChain) {
                             inCertificate = true;
+                            certBuilder = new StringBuilder();
+                        } else if ("NumberOfKeyboxes".equals(tagName) && !inKey) {
+                            inNumberOfKeyboxes = true;
+                            numberOfKeyboxesBuilder = new StringBuilder();
                         }
                         break;
 
                     case XmlPullParser.TEXT:
-                        String text = parser.getText().trim();
-                        if (!text.isEmpty()) {
-                            if (inPrivateKey) {
-                                privateKeyPem = text;
-                            } else if (inCertificate) {
-                                certificatePems.add(text);
+                        String text = parser.getText();
+                        if (text != null) {
+                            if (inPrivateKey && privateKeyBuilder != null) {
+                                privateKeyBuilder.append(text);
+                            } else if (inCertificate && certBuilder != null) {
+                                certBuilder.append(text);
+                            } else if (inNumberOfKeyboxes && numberOfKeyboxesBuilder != null) {
+                                numberOfKeyboxesBuilder.append(text);
                             }
                         }
                         break;
 
                     case XmlPullParser.END_TAG:
                         if ("PrivateKey".equals(tagName)) {
+                            if (privateKeyBuilder != null) {
+                                String pem = privateKeyBuilder.toString().trim();
+                                if (!pem.isEmpty()) {
+                                    privateKeyPem = pem;
+                                }
+                                privateKeyBuilder = null;
+                            }
                             inPrivateKey = false;
                         } else if ("Certificate".equals(tagName)) {
+                            if (certBuilder != null) {
+                                String pem = certBuilder.toString().trim();
+                                if (!pem.isEmpty()) {
+                                    certificatePems.add(pem);
+                                }
+                                certBuilder = null;
+                            }
                             inCertificate = false;
                         } else if ("CertificateChain".equals(tagName)) {
                             inCertificateChain = false;
+                        } else if ("NumberOfKeyboxes".equals(tagName)) {
+                            if (numberOfKeyboxesBuilder != null) {
+                                try {
+                                    declaredKeyboxCount =
+                                            Integer.parseInt(numberOfKeyboxesBuilder.toString().trim());
+                                } catch (NumberFormatException ignored) {
+                                }
+                                numberOfKeyboxesBuilder = null;
+                            }
+                            inNumberOfKeyboxes = false;
                         } else if ("Key".equals(tagName)) {
                             inKey = false;
                             if (currentAlgorithm != null && privateKeyPem != null && !certificatePems.isEmpty()) {
-                                processKeybox(currentAlgorithm, privateKeyPem, certificatePems);
+                                processKeybox(next, currentAlgorithm, privateKeyPem, certificatePems);
+                                parsedKeyCount++;
+                                boxHasKey = true;
                             }
+                        } else if ("Keybox".equals(tagName)) {
+                            if (boxHasKey) parsedKeyboxCount++;
+                            boxHasKey = false;
                         }
                         break;
                 }
@@ -141,16 +218,52 @@ public class KeyBoxManager {
                 eventType = parser.next();
             }
 
-            Log.i(TAG, "Parsed " + mKeyboxes.size() + " keyboxes");
+            // A document without <Keybox> wrappers holds a single implicit box.
+            if (!sawKeyboxTag && parsedKeyCount > 0) parsedKeyboxCount = 1;
+            // NumberOfKeyboxes is advisory. Generators disagree on what it counts (the
+            // <Keybox> wrappers or the <Key> elements) and some write a value that matches
+            // neither, which TEESimulator-RS and AlwaysStrong accept as well: they iterate
+            // every <Key> they find. So a mismatch is only logged. A truncated download is
+            // caught by the parse failure below, and a document that yields no key at all
+            // is still rejected so it can't wipe the loaded keyboxes.
+            if (declaredKeyboxCount != null && declaredKeyboxCount > 0 && parsedKeyCount == 0) {
+                Log.e(TAG, "Keybox XML declares " + declaredKeyboxCount
+                        + " keybox(es) but no complete key parsed — rejecting, keeping the"
+                        + " current keyboxes");
+                return false;
+            }
+            if (declaredKeyboxCount != null
+                    && declaredKeyboxCount != parsedKeyboxCount
+                    && declaredKeyboxCount != parsedKeyCount) {
+                Log.w(TAG, "Keybox XML declares " + declaredKeyboxCount + " keybox(es), parsed "
+                        + parsedKeyboxCount + " box(es) / " + parsedKeyCount
+                        + " key(s); NumberOfKeyboxes is advisory, using what parsed");
+            }
+
+            mKeyboxes = next;
+            Log.i(TAG, "Parsed " + next.size() + " keyboxes");
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse keybox XML", e);
+            if (!rootClosed || next.isEmpty()) {
+                // Cut off before the root element closed (an interrupted download), or
+                // nothing usable came out: keep what is loaded instead of publishing a
+                // partial or empty set.
+                Log.e(TAG, "Keybox XML looks truncated or unusable — keeping the current keyboxes");
+                return false;
+            }
+            // Complete document with trailing garbage: everything before it parsed.
+            mKeyboxes = next;
+            return true;
         }
     }
 
-    private void processKeybox(String algorithm, String privateKeyPem, List<String> certificatePems) {
+    private void processKeybox(Map<String, KeyBox> target, String algorithm, String privateKeyPem,
+            List<String> certificatePems) {
         try {
             String normalizedAlgorithm;
             switch (algorithm.toLowerCase()) {
+                case "ec":
                 case "ecdsa":
                     normalizedAlgorithm = "EC";
                     break;
@@ -174,7 +287,7 @@ public class KeyBoxManager {
             if (!certificates.isEmpty()) {
                 PublicKey publicKey = ((X509Certificate) certificates.get(0)).getPublicKey();
                 KeyPair keyPair = new KeyPair(publicKey, privateKey);
-                mKeyboxes.put(normalizedAlgorithm, new KeyBox(keyPair, certificates));
+                target.put(normalizedAlgorithm, new KeyBox(keyPair, certificates));
                 Log.i(TAG, "Added keybox for algorithm: " + normalizedAlgorithm);
             }
         } catch (Exception e) {
@@ -183,53 +296,80 @@ public class KeyBoxManager {
     }
 
     private PrivateKey parsePrivateKey(String pem, String algorithm) throws Exception {
+        String pemType = detectPemType(pem);
         byte[] keyBytes = parsePemContent(pem);
-        
-        ASN1InputStream asn1In = new ASN1InputStream(keyBytes);
-        ASN1Primitive asn1 = asn1In.readObject();
-        asn1In.close();
-        
-        if ("EC".equals(algorithm)) {
+
+        if ("EC PRIVATE KEY".equals(pemType)
+                || ("EC".equals(algorithm) && pemType == null)) {
+            return parseEcPrivateKey(keyBytes, algorithm);
+        }
+
+        if ("RSA PRIVATE KEY".equals(pemType)
+                || ("RSA".equals(algorithm) && pemType == null)) {
+            return parseRsaPrivateKey(keyBytes);
+        }
+
+        if ("PRIVATE KEY".equals(pemType) || "ENCRYPTED PRIVATE KEY".equals(pemType)) {
+            PrivateKeyInfo pkInfo = PrivateKeyInfo.getInstance(keyBytes);
+            if ("RSA".equals(algorithm)) {
+                return new KeyFactorySpi().generatePrivate(pkInfo);
+            }
+            if ("EC".equals(algorithm)) {
+                return new EC().generatePrivate(pkInfo);
+            }
+            PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(keyBytes);
+            return KeyFactory.getInstance(algorithm).generatePrivate(spec);
+        }
+
+        PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(keyBytes);
+        return KeyFactory.getInstance(algorithm).generatePrivate(spec);
+    }
+
+    private PrivateKey parseEcPrivateKey(byte[] keyBytes, String algorithm) throws Exception {
+        try (ASN1InputStream asn1In = new ASN1InputStream(keyBytes)) {
+            ASN1Primitive asn1 = asn1In.readObject();
             try {
                 ECPrivateKey ecPrivateKey = ECPrivateKey.getInstance(asn1);
                 X9ECParameters ecParams = ECNamedCurveTable.getByOID(
-                    (ASN1ObjectIdentifier) ecPrivateKey.getParameters());
+                        (ASN1ObjectIdentifier) ecPrivateKey.getParameters());
                 ECDomainParameters domainParams = new ECDomainParameters(
-                    ecParams.getCurve(), ecParams.getG(), ecParams.getN(), ecParams.getH());
+                        ecParams.getCurve(), ecParams.getG(), ecParams.getN(), ecParams.getH());
                 ECPrivateKeyParameters privParams = new ECPrivateKeyParameters(
-                    ecPrivateKey.getKey(), domainParams);
-                BCECPrivateKey bcKey = new BCECPrivateKey(algorithm, privParams, null);
-                return bcKey;
+                        ecPrivateKey.getKey(), domainParams);
+                return new BCECPrivateKey(algorithm, privParams, null);
             } catch (Exception e) {
                 PrivateKeyInfo pkInfo = PrivateKeyInfo.getInstance(asn1);
-                EC ecFactory = new EC();
-                return ecFactory.generatePrivate(pkInfo);
+                return new EC().generatePrivate(pkInfo);
             }
-        } else if ("RSA".equals(algorithm)) {
+        }
+    }
+
+    private PrivateKey parseRsaPrivateKey(byte[] keyBytes) throws Exception {
+        try (ASN1InputStream asn1In = new ASN1InputStream(keyBytes)) {
+            ASN1Primitive asn1 = asn1In.readObject();
             try {
                 RSAPrivateKey rsaPrivateKey = RSAPrivateKey.getInstance(asn1);
                 RSAPrivateCrtKeySpec rsaSpec = new RSAPrivateCrtKeySpec(
-                    rsaPrivateKey.getModulus(),
-                    rsaPrivateKey.getPublicExponent(),
-                    rsaPrivateKey.getPrivateExponent(),
-                    rsaPrivateKey.getPrime1(),
-                    rsaPrivateKey.getPrime2(),
-                    rsaPrivateKey.getExponent1(),
-                    rsaPrivateKey.getExponent2(),
-                    rsaPrivateKey.getCoefficient()
-                );
-                KeyFactory keyFactory = KeyFactory.getInstance("RSA");
-                return keyFactory.generatePrivate(rsaSpec);
+                        rsaPrivateKey.getModulus(),
+                        rsaPrivateKey.getPublicExponent(),
+                        rsaPrivateKey.getPrivateExponent(),
+                        rsaPrivateKey.getPrime1(),
+                        rsaPrivateKey.getPrime2(),
+                        rsaPrivateKey.getExponent1(),
+                        rsaPrivateKey.getExponent2(),
+                        rsaPrivateKey.getCoefficient());
+                return KeyFactory.getInstance("RSA").generatePrivate(rsaSpec);
             } catch (Exception e) {
                 PrivateKeyInfo pkInfo = PrivateKeyInfo.getInstance(asn1);
-                KeyFactorySpi rsaFactory = new KeyFactorySpi();
-                return rsaFactory.generatePrivate(pkInfo);
+                return new KeyFactorySpi().generatePrivate(pkInfo);
             }
         }
-        
-        PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(keyBytes);
-        KeyFactory keyFactory = KeyFactory.getInstance(algorithm);
-        return keyFactory.generatePrivate(spec);
+    }
+
+    private String detectPemType(String pem) {
+        if (pem == null) return null;
+        Matcher m = PEM_HEADER.matcher(pem);
+        return m.find() ? m.group(1).trim().toUpperCase() : null;
     }
 
     private byte[] parsePemContent(String pem) {
@@ -242,12 +382,13 @@ public class KeyBoxManager {
 
     private String sanitizeXml(String content) {
         content = content.trim();
-        String[] boms = {"\uFEFF", "\uFFFE", "\u0000\uFEFF"};
+        String[] boms = {"﻿", "￾", "\u0000﻿"};
         for (String bom : boms) {
             if (content.startsWith(bom)) {
                 content = content.substring(bom.length());
             }
         }
+        content = XML_COMMENT.matcher(content).replaceAll("");
         return content.trim();
     }
 }
