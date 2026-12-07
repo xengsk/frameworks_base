@@ -24,6 +24,8 @@ import android.os.Process;
 import android.os.Binder;
 import android.os.UserHandle;
 import android.provider.Settings;
+import android.security.trickystore.TrickyStoreService;
+import android.text.TextUtils;
 import android.util.Slog;
 
 import com.android.internal.os.BackgroundThread;
@@ -86,6 +88,7 @@ public final class AxSpoofManagerService extends SystemService {
         BackgroundThread.getHandler().post(() -> {
             mUserId = userId;
             refreshAll();
+            maybeSeedDefaultTargets(false);
             Slog.i(TAG, "Spoof config reloaded for user " + userId);
             restartPifTargets();
             restartPhotos();
@@ -108,6 +111,7 @@ public final class AxSpoofManagerService extends SystemService {
         refreshAll();
         registerObserver();
         mReady = true;
+        maybeSeedDefaultTargets(false);
         Slog.i(TAG, "AxSpoofManager ready");
     }
 
@@ -141,6 +145,8 @@ public final class AxSpoofManagerService extends SystemService {
                     restartPifTargets();
                 } else if (Settings.Secure.SPOOF_PIF_PHOTOS.equals(key)) {
                     restartPhotos();
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(key)) {
+                    maybeSeedDefaultTargets(true);
                 }
             }
         };
