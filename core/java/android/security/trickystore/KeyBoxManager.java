@@ -15,7 +15,6 @@ import com.android.internal.org.bouncycastle.cert.X509CertificateHolder;
 import com.android.internal.org.bouncycastle.crypto.params.ECDomainParameters;
 import com.android.internal.org.bouncycastle.crypto.params.ECPrivateKeyParameters;
 import com.android.internal.org.bouncycastle.jcajce.provider.asymmetric.ec.BCECPrivateKey;
-import com.android.internal.org.bouncycastle.jce.provider.BouncyCastleProvider;
 import com.android.internal.org.bouncycastle.jcajce.provider.asymmetric.ec.KeyFactorySpi.EC;
 import com.android.internal.org.bouncycastle.jcajce.provider.asymmetric.rsa.KeyFactorySpi;
 
@@ -351,15 +350,11 @@ public class KeyBoxManager {
         String sigAlgorithm = "EC".equals(algorithm) ? "SHA256withECDSA" : "SHA256withRSA";
         byte[] challenge = new byte[32];
         new SecureRandom().nextBytes(challenge);
-        Signature signer = "EC".equals(algorithm)
-                ? Signature.getInstance(sigAlgorithm, new BouncyCastleProvider())
-                : Signature.getInstance(sigAlgorithm);
+        Signature signer = Signature.getInstance(sigAlgorithm);
         signer.initSign(privateKey);
         signer.update(challenge);
         byte[] signature = signer.sign();
-        Signature verifier = "EC".equals(algorithm)
-                ? Signature.getInstance(sigAlgorithm, new BouncyCastleProvider())
-                : Signature.getInstance(sigAlgorithm);
+        Signature verifier = Signature.getInstance(sigAlgorithm);
         verifier.initVerify(publicKey);
         verifier.update(challenge);
         if (!verifier.verify(signature)) {
