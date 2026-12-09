@@ -19,10 +19,8 @@ package com.android.systemui.scrim;
 import static java.lang.Float.isNaN;
 
 import android.annotation.NonNull;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.Resources;
-import android.database.ContentObserver;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
@@ -33,11 +31,7 @@ import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
-import android.os.Handler;
 import android.os.Looper;
-import android.os.UserHandle;
-import android.provider.Settings;
-import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -80,12 +74,6 @@ public class ScrimView extends View {
     private Looper mExecutorLooper;
     @Nullable
     private Rect mDrawableBounds;
-
-    private boolean mHasMediaArtApplied = false;
-
-    private boolean mIsNotificationScrim = false;
-    @Nullable
-    private ContentObserver mSettingsObserver;
 
     public ScrimView(Context context) {
         this(context, null);
@@ -171,28 +159,6 @@ public class ScrimView extends View {
         executeOnExecutor(() -> {
             super.setClickable(clickable);
         });
-    }
-
-    @Override
-    public void setVisibility(int visibility) {
-        if (mIsNotificationScrim && !mHasMediaArtApplied) {
-            super.setVisibility(View.GONE);
-        } else {
-            super.setVisibility(visibility);
-        }
-    }
-
-    public void setMediaArtApplied(boolean applied) {
-        if (mHasMediaArtApplied != applied) {
-            mHasMediaArtApplied = applied;
-            if (mIsNotificationScrim && !mHasMediaArtApplied) {
-                if (applied) {
-                    super.setVisibility(View.VISIBLE);
-                } else {
-                    setVisibility(View.GONE);
-                }
-            }
-        }
     }
 
     /**
@@ -367,17 +333,6 @@ public class ScrimView extends View {
 
     public void setScrimName(String scrimName) {
         mScrimName = scrimName;
-        registerSettingsObserver();
-        updateNotificationScrimState();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        super.onDetachedFromWindow();
-        if (mSettingsObserver != null) {
-            getContext().getContentResolver().unregisterContentObserver(mSettingsObserver);
-            mSettingsObserver = null;
-        }
     }
 
     @Override
@@ -430,10 +385,6 @@ public class ScrimView extends View {
      * Blur the view with the specific blur radius or clear any blurs if the radius is 0
      */
     public void setBlurRadius(float blurRadius) {
-        if (mIsNotificationScrim && !mHasMediaArtApplied) {
-            setRenderEffect(null);
-            return;
-        }
         if (blurRadius > 0) {
             debugLog("Apply blur RenderEffect to ScrimView " + mScrimName + " for radius "
                     + blurRadius);
@@ -451,34 +402,5 @@ public class ScrimView extends View {
         if (isDebugLoggable) {
             Log.d(TAG, logMsg);
         }
-    }
-
-    private boolean isSingleQsToneEnabled() {
-        return Settings.System.getIntForUser(getContext().getContentResolver(),
-                Settings.System.SINGLE_QS_TONE_ENABLED, 0, UserHandle.USER_CURRENT) == 1;
-    }
-
-    private void updateNotificationScrimState() {
-        boolean newValue = isSingleQsToneEnabled()
-                && TextUtils.equals(mScrimName, "notifications_scrim");
-        if (newValue == mIsNotificationScrim) return;
-        mIsNotificationScrim = newValue;
-        setVisibility(getVisibility());
-        setBlurRadius(0);
-        invalidate();
-    }
-
-    private void registerSettingsObserver() {
-        if (mSettingsObserver != null) return;
-        mSettingsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-            @Override
-            public void onChange(boolean selfChange) {
-                updateNotificationScrimState();
-            }
-        };
-        ContentResolver resolver = getContext().getContentResolver();
-        resolver.registerContentObserver(
-                Settings.System.getUriFor(Settings.System.SINGLE_QS_TONE_ENABLED),
-                false, mSettingsObserver, UserHandle.USER_CURRENT);
     }
 }

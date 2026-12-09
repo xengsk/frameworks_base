@@ -7283,15 +7283,6 @@ public final class Settings {
         public static final String QS_SHOW_BATTERY_ESTIMATE = "qs_show_battery_estimate";
 
         /**
-         * Whether the notification shade uses a single tone: the separate
-         * notification scrim is hidden so the shade and QS share one
-         * background tone. 0 = disabled (default), 1 = enabled.
-         * @hide
-         */
-        @Readable
-        public static final String SINGLE_QS_TONE_ENABLED = "single_qs_tone_enabled";
-
-        /**
          * Whether to show floating rotation button
          * @hide
          */
@@ -14601,12 +14592,6 @@ public final class Settings {
          */
         public static final String HBM_SETTING_KEY =
                 "com.android.server.display.HBM_SETTING_KEY";
-
-        /**
-         * Whether to use black theme for dark mode
-         * @hide
-         */
-        public static final String BERRY_BLACK_THEME = "berry_black_theme";
 
         /**
          * Store vboot key.
