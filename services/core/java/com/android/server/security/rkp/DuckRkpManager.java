@@ -488,8 +488,7 @@ public final class DuckRkpManager {
     }
 
     private boolean isEnabled() {
-        return Settings.Secure.getIntForUser(mResolver, Settings.Secure.SPOOF_DUCK_RKP_ENABLED,
-                0, UserHandle.USER_SYSTEM) != 0;
+        return false;
     }
 
     private boolean masterEnabled() {
